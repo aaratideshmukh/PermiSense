@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: permisense
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: permisense
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U permisense" --health-interval 3s --health-retries 20
+    env:
+      PERMISENSE_TEST_POSTGRES_URL: postgresql://permisense:ci-only@localhost:5432/permisense
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev,postgres]"
+      - run: pytest -q -rs
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t permisense .
+      - name: Smoke-test the image (no Claude key, random-forest verdicts)
+        run: |
+          docker run -d --name s -p 127.0.0.1:8000:8000 -e PERMISENSE_LLM=off permisense
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8000/api/health && break; sleep 2; done
+          curl -sf -X POST http://127.0.0.1:8000/api/analyze -H 'Content-Type: application/json' \
+            -d '{"features": ["SEND_SMS", "READ_PHONE_STATE", "android.intent.action.BOOT_COMPLETED"]}'
+          docker logs s
