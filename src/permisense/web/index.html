@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PermiSense: Android malware triage</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --ink: #1c2330; --muted: #5d6675; --line: #e2e5ea;
+    --accent: #2f5bd3; --bad: #c0392b; --bad-bg: #fdecea; --good: #1e8449; --good-bg: #e9f7ef;
+    --warn: #9a6700; --warn-bg: #fff4d6;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 18px 28px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { margin: 0; font-size: 20px; }
+  header .sub { color: var(--muted); }
+  header .status { margin-left: auto; font-size: 13px; color: var(--muted); }
+  main { display: grid; grid-template-columns: 360px 1fr; gap: 20px; padding: 20px 28px; max-width: 1400px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; }
+  .panel h2 { margin: 0 0 10px; font-size: 15px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+  select, textarea, input[type=file] { width: 100%; font: inherit; }
+  select, textarea { padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+  textarea::placeholder { color: #9aa1ad; }
+  textarea { min-height: 90px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  button { font: inherit; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
+  button.secondary { background: #fff; color: var(--accent); }
+  button:disabled { opacity: .55; cursor: wait; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .verdict { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+  .badge.malware { background: var(--bad-bg); color: var(--bad); }
+  .badge.benign { background: var(--good-bg); color: var(--good); }
+  .badge.review { background: var(--warn-bg); color: var(--warn); }
+  .big { font-size: 26px; font-weight: 700; text-transform: uppercase; letter-spacing: .02em; }
+  .big.malware { color: var(--bad); } .big.benign { color: var(--good); }
+  .bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; width: 220px; }
+  .bar > div { height: 100%; background: linear-gradient(90deg, var(--good), #d4ac0d, var(--bad)); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 13px; }
+  ul { margin: 6px 0; padding-left: 20px; }
+  .feat { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  .tag { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--bad-bg); color: var(--bad); margin-left: 6px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 1100px) { .grid2 { grid-template-columns: 1fr; } }
+  .error { color: var(--bad); }
+  #recent li { cursor: pointer; }
+  #recent li:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<header>
+  <h1>PermiSense</h1>
+  <span class="sub">Android malware triage: Claude + similar known apps + a classic model</span>
+  <span class="status" id="status">connecting…</span>
+</header>
+<main>
+  <section>
+    <div class="panel">
+      <h2>1. Choose an app</h2>
+      <label for="sample">A held-out test app (never seen in training)</label>
+      <select id="sample"></select>
+      <div class="row">
+        <button class="secondary" id="randMal">Random malware</button>
+        <button class="secondary" id="randBen">Random benign</button>
+      </div>
+      <label for="features">…or type feature names (one per line)</label>
+      <textarea id="features" placeholder="SEND_SMS&#10;READ_PHONE_STATE&#10;android.intent.action.BOOT_COMPLETED"></textarea>
+      <label for="apk">…or upload an APK (read only, never run, not kept)</label>
+      <input type="file" id="apk" accept=".apk">
+    </div>
+    <div class="panel">
+      <h2>2. Analyse</h2>
+      <label for="mode">How Claude is asked</label>
+      <select id="mode">
+        <option value="rag">With similar known apps (RAG) + examples</option>
+        <option value="few_shot">With worked examples only</option>
+        <option value="zero_shot">Instructions only</option>
+      </select>
+      <div class="row"><button id="go">Analyse</button></div>
+      <p class="muted" id="hint"></p>
+    </div>
+    <div class="panel">
+      <h2>Recent analyses</h2>
+      <ul id="recent" class="muted"></ul>
+    </div>
+  </section>
+  <section id="out">
+    <div class="panel"><p class="muted">Pick an app on the left and press <b>Analyse</b>.</p></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+function el(tag, attrs = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") n.className = v; else if (k === "style") n.style.cssText = v; else n.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k !== null && k !== undefined) n.append(k instanceof Node ? k : String(k));
+  return n;
+}
+const pct = (p) => `${Math.round(p * 100)}%`;
+
+let samples = [];
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
+  return body;
+}
+
+async function refreshStatus() {
+  const h = await api("/api/health");
+  $("status").textContent = `${h.library_size} known apps in ${h.database} · ` +
+    (h.llm_available ? `Claude: ${h.model}` : "Claude off (random-forest verdicts only)");
+  $("hint").textContent = h.llm_available ? "" : (h.llm_note || "");
+}
+
+async function init() {
+  try {
+    await refreshStatus();
+    samples = await api("/api/samples?split=test&limit=200&seed=7");
+    $("sample").replaceChildren(el("option", { value: "" }, "(none)"),
+      ...samples.map((s) => el("option", { value: s.id }, `${s.id} (${s.label}, ${s.n_features} features)`)));
+    loadRecent();
+  } catch (e) { $("status").textContent = "API not reachable: " + e.message; }
+}
+
+function pick(label) {
+  const pool = samples.filter((s) => s.label === label);
+  const s = pool[Math.floor(Math.random() * pool.length)];
+  $("sample").value = s.id; $("features").value = ""; $("apk").value = "";
+}
+$("randMal").onclick = () => pick("malware");
+$("randBen").onclick = () => pick("benign");
+
+$("go").onclick = async () => {
+  const mode = $("mode").value;
+  $("go").disabled = true; $("go").textContent = "Analysing…";
+  try {
+    let report;
+    const file = $("apk").files[0];
+    const typed = $("features").value.split(/\s+/).map((s) => s.trim()).filter(Boolean);
+    if (file) {
+      const fd = new FormData(); fd.append("file", file); fd.append("mode", mode);
+      report = await api("/api/analyze/apk", { method: "POST", body: fd });
+    } else if (typed.length) {
+      report = await api("/api/analyze", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ features: typed, mode }) });
+    } else if ($("sample").value) {
+      report = await api("/api/analyze", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sample_id: $("sample").value, mode }) });
+    } else { throw new Error("Choose a test app, type features or upload an APK."); }
+    render(report); loadRecent(); refreshStatus();
+  } catch (e) {
+    $("out").replaceChildren(el("div", { class: "panel" }, el("p", { class: "error" }, e.message)));
+  } finally { $("go").disabled = false; $("go").textContent = "Analyse"; }
+};
+
+function render(r) {
+  const v = r.llm && r.llm.ok ? r.llm.verdict : null;
+  const head = el("div", { class: "panel" },
+    el("div", { class: "verdict" },
+      el("span", { class: `big ${r.verdict}` }, r.verdict),
+      el("div", {}, el("div", { class: "muted" }, `Malware probability ${pct(r.malware_probability)} · decided by ${r.decided_by.replace("_", " ")}`),
+        el("div", { class: "bar" }, el("div", { style: `width:${pct(r.malware_probability)}` }))),
+      r.needs_review ? el("span", { class: "badge review" }, r.models_disagree ? "Claude and the model disagree: review" : "Uncertain: review") : null,
+      r.true_label ? el("span", { class: `badge ${r.true_label}` }, `true label: ${r.true_label}`) : null,
+    ),
+    el("p", { class: "muted" }, [r.sample_id || r.package || r.sha256 || "custom features", r.analysis_id ? ` · analysis #${r.analysis_id}` : ""].join("")),
+  );
+
+  const claude = el("div", { class: "panel" }, el("h2", {}, "Claude's assessment"));
+  if (v) {
+    claude.append(
+      el("p", {}, v.summary),
+      el("p", { class: "muted" }, `Threat type: ${v.threat_type} · risk: ${v.risk_level} · mode: ${r.llm.mode} · ${r.llm.model}`),
+      el("b", {}, "Key indicators"), el("ul", {}, v.key_indicators.map((x) => el("li", {}, x))),
+      v.benign_explanations.length ? el("b", {}, "Innocent explanations") : null,
+      v.benign_explanations.length ? el("ul", {}, v.benign_explanations.map((x) => el("li", {}, x))) : null,
+      el("p", {}, el("b", {}, "Recommended action: "), v.recommended_action),
+    );
+  } else {
+    claude.append(el("p", { class: "muted" }, r.llm && r.llm.error ? r.llm.error : "Not used."));
+  }
+  claude.append(el("p", { class: "muted" }, `Random forest (classic model): ${pct(r.random_forest.malware_probability)} malware`));
+
+  const nb = el("div", { class: "panel" }, el("h2", {}, "Most similar known apps"),
+    el("table", {}, el("tr", {}, el("th", {}, "#"), el("th", {}, "App"), el("th", {}, "Label"), el("th", {}, "Similarity")),
+      r.neighbors.map((n, i) => el("tr", {}, el("td", {}, i + 1), el("td", { class: "feat" }, n.id),
+        el("td", {}, el("span", { class: `badge ${n.label_name}` }, n.label_name)), el("td", {}, pct(n.similarity))))));
+
+  const fe = el("div", { class: "panel" }, el("h2", {}, `Features found (${r.features.length})`),
+    el("table", {}, r.features.map((f) => el("tr", {},
+      el("td", { class: "feat" }, f.name, f.system_only ? el("span", { class: "tag" }, "system-only") : null),
+      el("td", { class: "muted" }, f.note || f.category)))));
+
+  $("out").replaceChildren(head, el("div", { class: "grid2" }, el("div", {}, claude, nb), el("div", {}, fe)));
+}
+
+async function loadRecent() {
+  try {
+    const items = await api("/api/analyses?limit=8");
+    $("recent").replaceChildren(...items.map((a) => {
+      const li = el("li", {}, `#${a.id} ${a.verdict} (${pct(a.malware_probability)}) · ${a.sample_id || a.sha256?.slice(0, 12) || "custom"}`);
+      li.onclick = async () => render(await api(`/api/analyses/${a.id}`));
+      return li;
+    }));
+  } catch (_) { /* ignore */ }
+}
+init();
+</script>
+</body>
+</html>
