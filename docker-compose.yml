@@ -1,0 +1,30 @@
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: permisense
+      POSTGRES_PASSWORD: permisense-local-only
+      POSTGRES_DB: permisense
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U permisense"]
+      interval: 3s
+      retries: 20
+    # No ports published: only the app container can reach the database.
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://permisense:permisense-local-only@db:5432/permisense
+      # Pass your key through from the host, or leave it unset to run without Claude.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      PERMISENSE_MODEL: ${PERMISENSE_MODEL:-claude-opus-5-5}
+    ports:
+      - "127.0.0.1:8000:8000"   # reachable from this computer only
+
+volumes:
+  pgdata:
