@@ -37,8 +37,16 @@ jobs:
       - run: docker build -t permisense .
       - name: Smoke-test the image (no Claude key, random-forest verdicts)
         run: |
-          docker run -d --name s -p 127.0.0.1:8000:8000 -e PERMISENSE_LLM=off permisense
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8000/api/health && break; sleep 2; done
-          curl -sf -X POST http://127.0.0.1:8000/api/analyze -H 'Content-Type: application/json' \
-            -d '{"features": ["SEND_SMS", "READ_PHONE_STATE", "android.intent.action.BOOT_COMPLETED"]}'
-          docker logs s
+          # Docker container names must be at least 2 characters long.
+          docker run -d --name permisense-smoke -p 127.0.0.1:8000:8000 -e PERMISENSE_LLM=off permisense
+          trap 'docker logs permisense-smoke' EXIT   # show the app's log, pass or fail
+          up=""
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8000/api/health; then up=yes; break; fi
+            sleep 2
+          done
+          echo
+          if [ -z "$up" ]; then echo "::error::The app never answered /api/health within 2 minutes"; exit 1; fi
+          out=$(curl -sf -X POST http://127.0.0.1:8000/api/analyze -H 'Content-Type: application/json' \
+            -d '{"features": ["SEND_SMS", "READ_PHONE_STATE", "android.intent.action.BOOT_COMPLETED"]}')
+          echo "$out" | python3 -c 'import json, sys; r = json.load(sys.stdin); assert r["decided_by"] == "random_forest", r; print("verdict:", r["verdict"], r["malware_probability"])'
