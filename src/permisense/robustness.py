@@ -18,6 +18,7 @@ from .data import Dataset
 from .models import THRESHOLD, Detector
 
 ADDED = 10      # features an attacker may add to each app
+TRIES = 20      # times the malware is hidden, each time in other normal apps; a single try can be off by several points
 CLOSE = 8       # a test app that differs from some training app in at most this many features is "familiar"
 
 
@@ -41,7 +42,8 @@ def add_worst(score: Callable[[np.ndarray], np.ndarray], X: np.ndarray, n: int =
 def attacks(ds: Dataset, forest, detector: Detector, seed: int = 0) -> dict:
     """Share of the test malware that is still caught under each attack."""
     malware, normal = ds.test.X[ds.test.y == 1], ds.test.X[ds.test.y == 0]
-    hosts = normal[np.random.default_rng(seed).integers(0, len(normal), len(malware))]
+    rng = np.random.default_rng(seed)
+    hidden = np.vstack([malware | normal[rng.integers(0, len(normal), len(malware))] for _ in range(TRIES)])
     same = malware.copy()
     same[:, most_harmless(ds)] = 1
 
@@ -51,7 +53,7 @@ def attacks(ds: Dataset, forest, detector: Detector, seed: int = 0) -> dict:
     def both_checks(X):  # below 1 only if the app passes the model and the second look
         return np.maximum(detector.score(X) / THRESHOLD, detector.second_score(X) / detector.second_line)
 
-    shared = {"no attack": malware, "hidden inside a normal app": malware | hosts,
+    shared = {"no attack": malware, "hidden inside a normal app": hidden,
               f"the {ADDED} most harmless features added": same}
     out = {}
     for name, X in shared.items():

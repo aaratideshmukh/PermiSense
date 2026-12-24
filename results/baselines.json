@@ -140,9 +140,9 @@
       "detector_or_person": 0.9883268482490273
     },
     "hidden inside a normal app": {
-      "plain_forest": 0.26459143968871596,
-      "detector": 0.8210116731517509,
-      "detector_or_person": 0.914396887159533
+      "plain_forest": 0.28696498054474706,
+      "detector": 0.8198443579766537,
+      "detector_or_person": 0.9108949416342412
     },
     "the 10 most harmless features added": {
       "plain_forest": 0.21011673151750973,

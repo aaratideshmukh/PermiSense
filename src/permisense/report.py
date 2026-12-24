@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from .config import Settings
-from .robustness import CLOSE, alarms_that_are_real
+from .robustness import CLOSE, TRIES, alarms_that_are_real
 
 NAMES = {
     "detector": "**PermiSense model** (forest trained on hidden malware too)",
@@ -49,7 +49,9 @@ def _models(b: dict) -> list[str]:
     if "attacks" in b:
         lines += ["## Can it be fooled?", "",
                   "Share of the test malware still caught when harmless features are added to it. Nothing is removed, "
-                  "because the malware needs what it has. \"Or sent to a person\" counts apps the report flags for a check.",
+                  "because the malware needs what it has. Hiding is tried "
+                  f"{TRIES} times, each time inside other randomly chosen normal apps, and the average is shown. "
+                  "\"Or sent to a person\" counts apps the report flags for a check.",
                   "", "| Attack | Plain forest | PermiSense model | Caught or sent to a person |", "|---|---|---|---|"]
         lines += [f"| {name} | {_pct(a['plain_forest'])} | {_pct(a['detector'])} | {_pct(a['detector_or_person'])} |"
                   for name, a in b["attacks"].items()]

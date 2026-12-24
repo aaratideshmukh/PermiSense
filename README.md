@@ -50,7 +50,7 @@ Anyone can add unused code and permissions to an app. So the test malware gets e
 | Attack | Plain forest catches | PermiSense catches | PermiSense catches it or asks a person |
 |---|---|---|---|
 | None | 95% | 96% | 99% |
-| Hidden inside a normal app | 26% | 82% | 91% |
+| Hidden inside a normal app (average of 20 tries) | 29% | 82% | 91% |
 | The 10 most harmless features added | 21% | 89% | 95% |
 | 10 features chosen against the model, app by app | 0% | 72% | 88% |
 | 10 features chosen against the model *and* its second look | – | 75% | 86% |
