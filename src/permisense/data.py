@@ -10,8 +10,10 @@ both labels (they cannot be classified from these features at all).
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
@@ -47,6 +49,24 @@ class Dataset:
 
     def split(self, name: str) -> Split:
         return getattr(self, name)
+
+    @cached_property
+    def fingerprint(self) -> str:
+        """Changes whenever the split changes. The saved model and the app library both carry it, so
+        neither can be reused after `prepare` made a new split (which would leak test apps)."""
+        h = hashlib.sha256("\n".join(self.catalog.names).encode("utf-8"))
+        for s in (self.train, self.val):
+            h.update("\n".join(map(str, s.ids)).encode("utf-8"))
+            h.update(np.asarray(s.X, dtype=np.uint8).tobytes())
+            h.update(np.asarray(s.y, dtype=np.int64).tobytes())
+        return h.hexdigest()[:16]
+
+    @cached_property
+    def feature_shares(self) -> dict[str, tuple[float, float]]:
+        """For each feature, the share of normal and of malware training apps that have it."""
+        X, y = self.train.X, self.train.y
+        normal, malware = X[y == 0].mean(axis=0), X[y == 1].mean(axis=0)
+        return {f.name: (float(normal[f.index]), float(malware[f.index])) for f in self.catalog}
 
 
 def load_raw(csv_path: Path) -> pd.DataFrame:

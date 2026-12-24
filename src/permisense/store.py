@@ -3,13 +3,18 @@
 Two interchangeable back ends:
 
 * ``PostgresStore``: PostgreSQL + pgvector. Each app is a ``bit(n)`` vector and
-  nearest neighbours are found with pgvector's Jaccard distance (``<%>``)
-  through an HNSW index. This is what ``docker compose up`` runs.
+  nearest neighbours are found with pgvector's Jaccard distance (``<%>``).
+  This is what ``docker compose up`` runs.
 * ``SQLiteStore``: needs no server, for local use and tests. Neighbours are
-  found by an exact Jaccard search in NumPy.
+  found with the same Jaccard search in NumPy.
+
+Both searches are exact. An approximate index (HNSW) would only pay off with far
+more apps: here a full scan takes milliseconds, never misses a neighbour, and
+gives both back ends the same answer.
 
 Only the *training* split is loaded into the library, so a validation or test
-app can never retrieve itself.
+app can never retrieve itself. The library remembers which split it came from
+(``library_version``), so it is replaced as soon as the split changes.
 """
 
 from __future__ import annotations
@@ -90,7 +95,12 @@ class Store(ABC):
     def init_schema(self, n_features: int) -> None: ...
 
     @abstractmethod
-    def load_library(self, ids: Sequence[str], X: np.ndarray, y: Sequence[int], split: str = "train") -> int: ...
+    def load_library(self, ids: Sequence[str], X: np.ndarray, y: Sequence[int], split: str = "train",
+                     version: str = "") -> int:
+        """Replace the whole library with these apps. Saved analyses are kept."""
+
+    @abstractmethod
+    def library_version(self) -> str | None: ...
 
     @abstractmethod
     def library_size(self) -> int: ...
@@ -130,18 +140,24 @@ class SQLiteStore(Store):
                     id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
                     source TEXT NOT NULL, sample_id TEXT, sha256 TEXT,
                     verdict TEXT NOT NULL, malware_probability REAL, payload TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 """
             )
 
-    def load_library(self, ids, X, y, split="train") -> int:
+    def load_library(self, ids, X, y, split="train", version="") -> int:
         X = np.asarray(X, dtype=np.uint8)
         rows = [(str(i), int(lbl), split, x.tobytes()) for i, lbl, x in zip(ids, y, X)]
-        with self._lock, self._conn:
-            self._conn.executemany(
-                "INSERT OR REPLACE INTO samples (id, label, split, features) VALUES (?, ?, ?, ?)", rows
-            )
+        with self._lock, self._conn:  # one transaction: all of it or nothing
+            self._conn.execute("DELETE FROM samples")
+            self._conn.executemany("INSERT INTO samples (id, label, split, features) VALUES (?, ?, ?, ?)", rows)
+            self._conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('library', ?)", (version,))
         self._index = None
         return len(rows)
+
+    def library_version(self):
+        with self._lock:
+            r = self._conn.execute("SELECT value FROM meta WHERE key = 'library'").fetchone()
+        return None if r is None else r["value"]
 
     def _lib(self) -> NumpyIndex:
         if self._index is None:
@@ -180,7 +196,7 @@ class SQLiteStore(Store):
 
     def _row(self, r) -> dict:
         payload = json.loads(r["payload"])
-        return {"id": r["id"], "created_at": r["created_at"], **payload}
+        return {"id": r["id"], "analysis_id": r["id"], "created_at": r["created_at"], **payload}
 
     def get_analysis(self, analysis_id):
         with self._lock:
@@ -202,21 +218,48 @@ class PostgresStore(Store):
     """PostgreSQL + pgvector. Requires the `postgres` extra (psycopg, pgvector)."""
 
     def __init__(self, url: str):
+        self.url = url
+        self._lock = threading.Lock()
+        self.n_features: int | None = None
+        self._conn = self._connect()
+
+    def _connect(self):
         import psycopg
         from psycopg.rows import dict_row
 
-        self._conn = psycopg.connect(url, autocommit=True, row_factory=dict_row)
-        self._lock = threading.Lock()
-        self.n_features: int | None = None
+        return psycopg.connect(self.url, autocommit=True, row_factory=dict_row, connect_timeout=10)
+
+    def _run(self, work):
+        """Do work(connection). If the database went away (say it restarted), connect again and retry once."""
+        import psycopg
+
+        with self._lock:
+            for last_try in (False, True):
+                try:
+                    if self._conn is None:
+                        self._conn = self._connect()
+                    return work(self._conn)
+                except (psycopg.OperationalError, psycopg.InterfaceError):
+                    old, self._conn = self._conn, None
+                    try:
+                        if old is not None:
+                            old.close()
+                    except Exception:
+                        pass
+                    if last_try:
+                        raise
 
     def _exec(self, sql: str, params: Sequence | None = None, fetch: str | None = None):
-        with self._lock, self._conn.cursor() as cur:
-            cur.execute(sql, params)
-            if fetch == "one":
-                return cur.fetchone()
-            if fetch == "all":
-                return cur.fetchall()
-            return None
+        def work(conn):
+            with conn.cursor() as cur:
+                cur.execute(sql, params)
+                if fetch == "one":
+                    return cur.fetchone()
+                if fetch == "all":
+                    return cur.fetchall()
+                return None
+
+        return self._run(work)
 
     def init_schema(self, n_features: int) -> None:
         self.n_features = n_features
@@ -226,10 +269,8 @@ class PostgresStore(Store):
                 id TEXT PRIMARY KEY, label SMALLINT NOT NULL, split TEXT NOT NULL,
                 features bit({int(n_features)}) NOT NULL)"""
         )
-        self._exec(
-            "CREATE INDEX IF NOT EXISTS samples_features_hnsw ON samples "
-            "USING hnsw (features bit_jaccard_ops)"
-        )
+        self._exec("DROP INDEX IF EXISTS samples_features_hnsw")  # made by version 1.0; the search is exact now
+        self._exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         self._exec(
             """CREATE TABLE IF NOT EXISTS analyses (
                 id SERIAL PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -245,17 +286,24 @@ class PostgresStore(Store):
             self.n_features = int(row["atttypmod"])
         return self.n_features
 
-    def load_library(self, ids, X, y, split="train") -> int:
+    def load_library(self, ids, X, y, split="train", version="") -> int:
         n = self._dim()
         rows = [(str(i), int(lbl), split, _bits(x)) for i, lbl, x in zip(ids, y, X)]
-        with self._lock, self._conn.cursor() as cur:
-            cur.executemany(
-                f"INSERT INTO samples (id, label, split, features) VALUES (%s, %s, %s, %s::bit({n})) "
-                "ON CONFLICT (id) DO UPDATE SET label = EXCLUDED.label, split = EXCLUDED.split, "
-                "features = EXCLUDED.features",
-                rows,
-            )
+
+        def work(conn):
+            with conn.transaction(), conn.cursor() as cur:  # one transaction: all of it or nothing
+                cur.execute("DELETE FROM samples")
+                cur.executemany(
+                    f"INSERT INTO samples (id, label, split, features) VALUES (%s, %s, %s, %s::bit({n}))", rows)
+                cur.execute("INSERT INTO meta (key, value) VALUES ('library', %s) "
+                            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (version,))
+
+        self._run(work)
         return len(rows)
+
+    def library_version(self):
+        r = self._exec("SELECT value FROM meta WHERE key = 'library'", fetch="one")
+        return None if r is None else r["value"]
 
     def library_size(self) -> int:
         return int(self._exec("SELECT count(*) AS n FROM samples", fetch="one")["n"])
@@ -292,7 +340,8 @@ class PostgresStore(Store):
         return int(r["id"])
 
     def _row(self, r) -> dict:
-        return {"id": r["id"], "created_at": r["created_at"].isoformat(timespec="seconds"), **r["payload"]}
+        return {"id": r["id"], "analysis_id": r["id"],
+                "created_at": r["created_at"].isoformat(timespec="seconds"), **r["payload"]}
 
     def get_analysis(self, analysis_id):
         r = self._exec("SELECT * FROM analyses WHERE id = %s", (analysis_id,), fetch="one")

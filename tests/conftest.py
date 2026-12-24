@@ -92,7 +92,7 @@ class FakeMessages:
                 "malware_probability": 0.9 if bad else 0.1,
                 "risk_level": "high" if bad else "low",
                 "threat_type": "SMS fraud" if bad else "none",
-                "key_indicators": ["SEND_SMS"] if bad else [],
+                "key_indicators": [{"feature": "SEND_SMS", "why": "sends texts", "points_to": "Malware"}] if bad else [],
                 "benign_explanations": [],
                 "summary": "fake",
                 "recommended_action": "review",

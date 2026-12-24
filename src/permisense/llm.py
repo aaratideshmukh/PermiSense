@@ -20,16 +20,38 @@ from dataclasses import dataclass, field
 from typing import Literal, Sequence
 
 import numpy as np
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ValidationError, field_validator
 
-from .features import COMMAND, INTENT, PERMISSION, FeatureCatalog
+from .features import COMMAND, INTENT, NEWER_PERMISSIONS, PERMISSION, FeatureCatalog
 from .store import Neighbor
 
 MODES = ("zero_shot", "few_shot", "rag")
 LABEL_NAMES = {0: "benign", 1: "malware"}
 
-# Models that accept the server-side refusal fallback ("default" routing).
-_FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-fable-5-2"}
+# Models that accept the server-side refusal fallback ("default" routing). Haiku has none.
+_FALLBACK_MODELS = {"claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-6", "claude-sonnet-5-5",
+                    "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5"}
+
+# USD per million tokens: input, output, cached input. Checked 2026-12-23 at
+# https://platform.claude.com/docs/en/about-claude/pricing
+PRICES = {
+    "claude-haiku-5-5": (0.10, 0.50, 0.01),
+    "claude-sonnet-5-6": (2.00, 10.00, 0.10),
+    "claude-sonnet-5-5": (2.00, 10.00, 0.10),
+    "claude-opus-5-6": (4.00, 20.00, 0.20),
+    "claude-opus-5-5": (4.00, 20.00, 0.20),
+    "claude-opus-4-8": (5.00, 25.00, 0.50),
+    "claude-fable-5-2": (8.00, 40.00, 0.20),
+}
+
+
+class Indicator(BaseModel):
+    feature: str
+    why: str
+    points_to: Literal["malware", "benign"]
+
+    # Claude 5.5 and earlier may capitalise enum values differently from the schema.
+    _lower = field_validator("points_to", mode="before")(lambda v: v.lower() if isinstance(v, str) else v)
 
 
 class Verdict(BaseModel):
@@ -37,10 +59,24 @@ class Verdict(BaseModel):
     malware_probability: float
     risk_level: Literal["low", "medium", "high", "critical"]
     threat_type: str
-    key_indicators: list[str]
+    key_indicators: list[Indicator]
     benign_explanations: list[str]
     summary: str
     recommended_action: str
+
+    _lower = field_validator("verdict", "risk_level", mode="before")(lambda v: v.lower() if isinstance(v, str) else v)
+
+    @field_validator("malware_probability")
+    @classmethod
+    def _as_share(cls, p: float) -> float:
+        if 1 < p <= 100:  # 90 instead of 0.9
+            p /= 100
+        return min(1.0, max(0.0, p))
+
+    @property
+    def consistent(self) -> bool:
+        """Does the probability agree with the verdict?"""
+        return (self.verdict == "malware") == (self.malware_probability >= 0.5)
 
 
 VERDICT_SCHEMA = {
@@ -58,8 +94,19 @@ VERDICT_SCHEMA = {
                            "'root exploit', 'adware'), or 'none' if benign.",
         },
         "key_indicators": {
-            "type": "array", "items": {"type": "string"},
-            "description": "The 2-6 features that most drove the verdict, each with a few words of why.",
+            "type": "array",
+            "description": "The 2-6 features that most drove the verdict.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "feature": {"type": "string",
+                                "description": "Exact name of one feature that the app under review has."},
+                    "why": {"type": "string", "description": "A few words on what it shows."},
+                    "points_to": {"type": "string", "enum": ["malware", "benign"]},
+                },
+                "required": ["feature", "why", "points_to"],
+                "additionalProperties": False,
+            },
         },
         "benign_explanations": {
             "type": "array", "items": {"type": "string"},
@@ -78,25 +125,33 @@ You triage apps from *static* features only: nothing is executed. Your output he
 decide which apps need a closer look.
 
 Each app is described by the subset of 215 Drebin features it has:
-- Manifest permissions it requests (e.g. SEND_SMS, READ_PHONE_STATE)
-- API calls found in its code (e.g. android.telephony.SmsManager, DexClassLoader, Runtime.exec)
-- Intents it listens for (e.g. android.intent.action.BOOT_COMPLETED)
-- Shell-command strings in its code (e.g. chmod, remount, /system/bin)
-Features that are not listed are absent.
+- Permissions named in its manifest (e.g. SEND_SMS, READ_PHONE_STATE)
+- API calls and classes found in its code (e.g. android.telephony.SmsManager, DexClassLoader, Runtime.exec)
+- Intents named in its manifest (e.g. android.intent.action.BOOT_COMPLETED)
+- Pieces of text in its code that can be shell commands (e.g. chmod, remount, /system/bin)
+Features that are not listed are absent. The labelled apps you may be shown date from 2010-2012; the app \
+under review can be newer.
 
 How to judge:
 - Weigh combinations, not single features. INTERNET or READ_PHONE_STATE alone are common in ordinary apps. \
 SMS sending + reading phone identifiers + starting at boot, with little ordinary app structure, is a classic \
 premium-SMS fraud pattern.
-- System-only permissions (e.g. INSTALL_PACKAGES, DELETE_PACKAGES, MASTER_CLEAR) cannot be granted to a \
-normal app; requesting them is suspicious. Shell commands like chmod/remount/'su' paths point to rooting.
+- Harmless-looking features are weak evidence. Anyone can add unused code to an app, and malware is often \
+hidden inside a normal app, so bound services, Binder calls or a rich feature list never cancel out harmful \
+features.
+- System-level permissions are weak evidence too: in the reference library, READ_LOGS, WRITE_SECURE_SETTINGS \
+and STATUS_BAR are about as common in ordinary apps as in malware. INSTALL_PACKAGES is a stronger sign, and so, \
+less clearly, is MOUNT_UNMOUNT_FILESYSTEMS.
+- `mount` matches any text with those letters, such as "amount" or "mounted", so it means almost nothing on \
+its own. chmod, chown, remount and createSubprocess point to rooting.
 - Dynamic code loading (DexClassLoader), reflection and crypto are used by both legitimate SDKs and malware \
 that hides its payload; treat them as amplifiers, not proof.
-- Ordinary, well-built apps often use bound services and Binder IPC (bindService, onServiceConnected, \
-transact, ServiceConnection); their presence leans benign.
 - When similar labelled apps are provided, use them as evidence, but check whether the differences matter: \
 a near-identical neighbour is strong evidence; a weak or mixed neighbourhood is not.
-- Be calibrated: malware_probability should be near 0.5 when the evidence is thin or conflicting.
+- Be calibrated: malware_probability should be near 0.5 when the evidence is thin or conflicting, and always \
+on the same side of 0.5 as your verdict.
+- In key_indicators, copy each feature name exactly from the list of the app under review. Never name a \
+feature that is not in that list.
 
 Answer only with the JSON object described by the schema."""
 
@@ -134,7 +189,7 @@ _EXAMPLE_RULES: list[tuple[str, int, list[str], list[str], str]] = [
     ("sms_fraud", 1, ["SEND_SMS", "READ_PHONE_STATE", "android.intent.action.BOOT_COMPLETED"],
      ["bindService"], "SMS sending + identifiers + boot persistence, no ordinary service structure."),
     ("rooting", 1, ["chmod"], [], "Shell commands for changing permissions/remounting suggest a root exploit."),
-    ("dropper", 1, ["INSTALL_PACKAGES"], [], "Requests a system-only permission to install further apps."),
+    ("dropper", 1, ["INSTALL_PACKAGES"], [], "Asks for the permission to install further apps silently."),
     ("spyware", 1, ["READ_SMS", "INTERNET"], ["SEND_SMS"], "Reads messages and has network access."),
     ("rich_benign", 0, ["INTERNET", "ACCESS_FINE_LOCATION", "CAMERA", "bindService"], [],
      "Many sensitive permissions, but with normal app structure; permissions alone are not malice."),
@@ -184,7 +239,10 @@ def build_system(catalog: FeatureCatalog, examples: Sequence[Example]) -> str:
     return "".join(parts)
 
 
-def build_user_message(catalog: FeatureCatalog, vector: np.ndarray, neighbors: Sequence[tuple[Neighbor, np.ndarray]] = ()) -> str:
+def build_user_message(catalog: FeatureCatalog, vector: np.ndarray,
+                       neighbors: Sequence[tuple[Neighbor, np.ndarray]] = (), newer: Sequence[str] = ()) -> str:
+    """The question for one app. Only names from our own fixed lists go in, never text taken from the
+    app itself, so nothing written inside an app can talk to Claude."""
     parts = []
     if neighbors:
         mine = set(feature_names(catalog, vector))
@@ -207,6 +265,10 @@ def build_user_message(catalog: FeatureCatalog, vector: np.ndarray, neighbors: S
         parts.append("")
     parts.append("App under review:")
     parts.append(describe_vector(catalog, vector, notes=True))
+    newer = [n for n in newer if n in NEWER_PERMISSIONS]
+    if newer:
+        parts.append(f"Newer permissions, outside the 215 features ({len(newer)}):")
+        parts.extend(f"  - {n}: {NEWER_PERMISSIONS[n]}" for n in newer)
     parts.append("\nGive your verdict.")
     return "\n".join(parts)
 
@@ -217,8 +279,11 @@ class LLMResult:
     verdict: Verdict | None = None
     error: str | None = None
     refused: bool = False
+    fatal: bool = False                                   # every further call would fail too (bad key, no credit)
+    unsupported: list[str] = field(default_factory=list)  # features Claude named that the app does not have
     model: str | None = None
     usage: dict = field(default_factory=dict)
+    cost_usd: float | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -226,41 +291,67 @@ class LLMResult:
             "verdict": self.verdict.model_dump() if self.verdict else None,
             "error": self.error,
             "refused": self.refused,
+            "unsupported": self.unsupported,
             "model": self.model,
             "usage": self.usage,
+            "cost_usd": self.cost_usd,
         }
 
     @classmethod
     def from_dict(cls, d: dict) -> "LLMResult":
         v = Verdict.model_validate(d["verdict"]) if d.get("verdict") else None
-        return cls(d["ok"], v, d.get("error"), d.get("refused", False), d.get("model"), d.get("usage", {}))
+        return cls(d["ok"], v, d.get("error"), d.get("refused", False), False, d.get("unsupported") or [],
+                   d.get("model"), d.get("usage") or {}, d.get("cost_usd"))
 
 
-def _usage(resp) -> dict:
-    u = getattr(resp, "usage", None)
-    if u is None:
-        return {}
-    return {
-        "input_tokens": getattr(u, "input_tokens", 0) or 0,
-        "output_tokens": getattr(u, "output_tokens", 0) or 0,
-        "cache_read_input_tokens": getattr(u, "cache_read_input_tokens", 0) or 0,
-        "cache_creation_input_tokens": getattr(u, "cache_creation_input_tokens", 0) or 0,
-    }
+TOKENS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
+
+def _tokens(u) -> dict:
+    return {k: getattr(u, k, 0) or 0 for k in TOKENS}
+
+
+def cost_of(model: str, tokens: dict) -> float | None:
+    """What one attempt cost in USD, or None if the model's price is not in PRICES."""
+    if model not in PRICES:
+        return None
+    pin, pout, pcached = PRICES[model]
+    return (tokens["input_tokens"] * pin + tokens["cache_creation_input_tokens"] * pin * 1.25
+            + tokens["cache_read_input_tokens"] * pcached + tokens["output_tokens"] * pout) / 1e6
 
 
 class ClaudeAnalyst:
-    def __init__(self, catalog: FeatureCatalog, examples: Sequence[Example], model: str,
-                 effort: str = "low", client=None, max_tokens: int = 8000):
+    def __init__(self, catalog: FeatureCatalog, examples: Sequence[Example], model: str, effort: str = "low",
+                 client=None, max_tokens: int = 8000, timeout: float = 60, max_retries: int = 2):
         self.catalog = catalog
         self.examples = list(examples)
         self.model = model
         self.effort = effort
         self.max_tokens = max_tokens
-        if client is None:
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self._client = client
+
+    @property
+    def client(self):
+        if self._client is None:
             import anthropic
 
-            client = anthropic.Anthropic()
-        self.client = client
+            # The SDK's own default is to wait up to 10 minutes per attempt.
+            self._client = anthropic.Anthropic(timeout=self.timeout, max_retries=self.max_retries)
+        return self._client
+
+    def check(self) -> str | None:
+        """Is the key valid and does the model exist? Uses no tokens and costs nothing. None means all is well."""
+        import anthropic
+
+        try:
+            self.client.with_options(timeout=10, max_retries=0).models.retrieve(self.model)
+        except anthropic.NotFoundError:
+            return f"Claude has no model called {self.model}"
+        except Exception as e:
+            return _explain(e)[0]
+        return None
 
     def system_for(self, mode: str) -> str:
         if mode not in MODES:
@@ -269,17 +360,24 @@ class ClaudeAnalyst:
 
     def prompt_hash(self, mode: str, user: str) -> str:
         h = hashlib.sha256()
-        for part in (self.model, self.effort, mode, self.system_for(mode), user):
+        for part in (self.model, self.effort, mode, json.dumps(VERDICT_SCHEMA), self.system_for(mode), user):
             h.update(part.encode("utf-8"))
             h.update(b"\x00")
         return h.hexdigest()[:16]
 
-    def analyze(self, vector: np.ndarray, mode: str = "rag",
-                neighbors: Sequence[tuple[Neighbor, np.ndarray]] = ()) -> LLMResult:
-        import anthropic
+    def _unsupported(self, verdict: Verdict, vector: np.ndarray, newer: Sequence[str]) -> list[str]:
+        out = []
+        for i in verdict.key_indicators:
+            f = self.catalog.resolve(i.feature)
+            has = bool(vector[f.index]) if f else i.feature.rsplit(".", 1)[-1] in newer
+            if not has and i.feature not in out:
+                out.append(i.feature)
+        return out
 
+    def analyze(self, vector: np.ndarray, mode: str = "rag", neighbors: Sequence[tuple[Neighbor, np.ndarray]] = (),
+                newer: Sequence[str] = ()) -> LLMResult:
         system = self.system_for(mode)
-        user = build_user_message(self.catalog, vector, neighbors if mode == "rag" else ())
+        user = build_user_message(self.catalog, vector, neighbors if mode == "rag" else (), newer)
         kwargs = dict(
             model=self.model,
             max_tokens=self.max_tokens,
@@ -287,35 +385,62 @@ class ClaudeAnalyst:
             messages=[{"role": "user", "content": user}],
             output_config={"effort": self.effort, "format": {"type": "json_schema", "schema": VERDICT_SCHEMA}},
         )
-        try:
-            if self.model in _FALLBACK_MODELS:
-                resp = self.client.beta.messages.create(
-                    betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
-            else:
-                resp = self.client.messages.create(**kwargs)
-        except anthropic.AuthenticationError:
-            return LLMResult(False, error="Claude API credentials missing or invalid", model=self.model)
-        except anthropic.RateLimitError as e:
-            return LLMResult(False, error=f"rate limited: {e}", model=self.model)
-        except anthropic.APIStatusError as e:
-            return LLMResult(False, error=f"API error {e.status_code}: {e.message}", model=self.model)
-        except anthropic.APIConnectionError as e:
-            return LLMResult(False, error=f"connection error: {e}", model=self.model)
-        except Exception as e:  # never let an LLM problem break the whole analysis
-            return LLMResult(False, error=f"Claude call failed: {type(e).__name__}: {e}", model=self.model)
+        usage, cost, served_by, error = dict.fromkeys(TOKENS, 0), 0.0, self.model, None
+        for _ in range(2):  # an answer that does not fit the schema is rare, and asking again usually works
+            try:
+                if self.model in _FALLBACK_MODELS:
+                    resp = self.client.beta.messages.create(
+                        betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
+                else:
+                    resp = self.client.messages.create(**kwargs)
+            except Exception as e:  # never let an LLM problem break the whole analysis
+                error, fatal = _explain(e)
+                return LLMResult(False, error=error, fatal=fatal, model=self.model, usage=usage, cost_usd=cost)
 
-        usage = _usage(resp)
-        served_by = getattr(resp, "model", self.model)
-        if resp.stop_reason == "refusal":
-            return LLMResult(False, error="model declined to answer", refused=True, model=served_by, usage=usage)
-        if resp.stop_reason == "max_tokens":
-            return LLMResult(False, error="response cut off (max_tokens)", model=served_by, usage=usage)
-        text = next((b.text for b in resp.content if getattr(b, "type", None) == "text"), None)
-        if text is None:
-            return LLMResult(False, error="no text in response", model=served_by, usage=usage)
-        try:
-            verdict = Verdict.model_validate_json(text)
-        except ValidationError as e:
-            return LLMResult(False, error=f"invalid JSON from model: {e.errors()[:1]}", model=served_by, usage=usage)
-        verdict.malware_probability = float(min(1.0, max(0.0, verdict.malware_probability)))
-        return LLMResult(True, verdict, model=served_by, usage=usage)
+            served_by = getattr(resp, "model", None) or self.model
+            u = getattr(resp, "usage", None)
+            for part in getattr(u, "iterations", None) or [u]:  # with a fallback, each attempt has its own price
+                tokens = _tokens(part)
+                usage = {k: usage[k] + tokens[k] for k in TOKENS}
+                price = cost_of(getattr(part, "model", None) or served_by, tokens)
+                cost = None if cost is None or price is None else cost + price
+            done = dict(model=served_by, usage=usage, cost_usd=cost)
+            if resp.stop_reason == "refusal":
+                return LLMResult(False, error="Claude declined to answer", refused=True, **done)
+            if resp.stop_reason == "max_tokens":
+                return LLMResult(False, error="response cut off (max_tokens)", **done)
+            if resp.stop_reason != "end_turn":
+                error = f"no usable answer ({resp.stop_reason})"
+                continue
+            texts = [b.text for b in resp.content if getattr(b, "type", None) == "text"]
+            try:
+                verdict = Verdict.model_validate_json(texts[-1] if texts else "")
+            except ValidationError as e:
+                error = f"invalid JSON from Claude: {e.errors()[0]['msg']}"
+                continue
+            return LLMResult(True, verdict, unsupported=self._unsupported(verdict, vector, newer), **done)
+        return LLMResult(False, error=error, model=served_by, usage=usage, cost_usd=cost)
+
+
+def _explain(e: Exception) -> tuple[str, bool]:
+    """A readable message for a failed call, and whether every further call would fail the same way."""
+    import anthropic
+
+    how = "Sign in with `ant auth login` or set ANTHROPIC_API_KEY, then restart"
+    if isinstance(e, (anthropic.AuthenticationError, anthropic.PermissionDeniedError)):
+        return f"Claude did not accept the API key. {how}", True
+    if isinstance(e, anthropic.RateLimitError):
+        return "Claude's rate limit was reached. Try again in a minute", False
+    if isinstance(e, anthropic.APIStatusError):
+        if "credit balance" in str(e.message).lower():
+            return "The Claude account has no credit left. Add some at platform.claude.com", True
+        if e.status_code >= 500:
+            return f"Claude is having trouble right now (error {e.status_code}). Try again in a minute", False
+        return f"Claude API error {e.status_code}: {str(e.message)[:200]}", isinstance(e, anthropic.NotFoundError)
+    if isinstance(e, anthropic.APITimeoutError):
+        return "Claude took too long to answer", False
+    if isinstance(e, anthropic.APIConnectionError):
+        return "Could not reach Claude. Check the internet connection", False
+    if "authentication" in str(e).lower() or "credentials" in str(e).lower():
+        return f"Claude is not set up. {how}", True
+    return f"Claude call failed: {type(e).__name__}: {str(e)[:200]}", False

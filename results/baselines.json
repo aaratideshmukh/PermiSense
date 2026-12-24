@@ -1,5 +1,45 @@
 {
+  "dataset": {
+    "raw_rows": 15036,
+    "dropped_missing_values": 5,
+    "conflicting_vectors_dropped": 3,
+    "rows_in_conflicting_vectors": 398,
+    "unique_samples": 7253,
+    "duplicate_rows_removed": 7380,
+    "unique_malware": 1716,
+    "unique_benign": 5537,
+    "train_size": 5077,
+    "train_malware": 1201,
+    "val_size": 1088,
+    "val_malware": 258,
+    "test_size": 1088,
+    "test_malware": 257,
+    "seed": 42
+  },
   "test": {
+    "detector": {
+      "n": 1088,
+      "accuracy": 0.9586397058823529,
+      "precision": 0.8785714285714286,
+      "recall": 0.9571984435797666,
+      "f1": 0.9162011173184358,
+      "false_positive_rate": 0.04091456077015644,
+      "confusion": {
+        "tp": 246,
+        "fp": 34,
+        "tn": 797,
+        "fn": 11
+      },
+      "roc_auc": 0.9913212247210478,
+      "f1_ci95": [
+        0.8911683981539837,
+        0.9400035211267606
+      ],
+      "accuracy_ci95": [
+        0.9466911764705882,
+        0.9696920955882353
+      ]
+    },
     "majority_class": {
       "n": 1088,
       "accuracy": 0.7637867647058824,
@@ -19,7 +59,7 @@
         0.0
       ],
       "accuracy_ci95": [
-        0.7398897058823529,
+        0.7380284926470588,
         0.7886029411764706
       ]
     },
@@ -38,11 +78,11 @@
       },
       "roc_auc": 0.9922038517186644,
       "f1_ci95": [
-        0.8864738570346048,
-        0.9376181474480152
+        0.8897936674669868,
+        0.9382805187859339
       ],
       "accuracy_ci95": [
-        0.9448529411764706,
+        0.9457720588235294,
         0.9696691176470589
       ]
     },
@@ -61,8 +101,8 @@
       },
       "roc_auc": 0.9933697621823597,
       "f1_ci95": [
-        0.9183228704888281,
-        0.9590877192982455
+        0.9176016105660736,
+        0.96
       ],
       "accuracy_ci95": [
         0.9613970588235294,
@@ -74,7 +114,7 @@
       "accuracy": 0.9659926470588235,
       "precision": 0.9135338345864662,
       "recall": 0.9455252918287937,
-      "f1": 0.9292543021032506,
+      "f1": 0.9292543021032504,
       "false_positive_rate": 0.027677496991576414,
       "confusion": {
         "tp": 243,
@@ -84,31 +124,81 @@
       },
       "roc_auc": 0.9848103873725809,
       "f1_ci95": [
-        0.9053030303030303,
-        0.9514970454419354
+        0.9050235938601725,
+        0.9506520528927437
       ],
       "accuracy_ci95": [
-        0.9540441176470589,
-        0.9770220588235294
+        0.9549632352941176,
+        0.9761029411764706
       ]
     }
   },
-  "dataset": {
-    "raw_rows": 15036,
-    "dropped_missing_values": 5,
-    "conflicting_vectors_dropped": 3,
-    "rows_in_conflicting_vectors": 398,
-    "unique_samples": 7253,
-    "duplicate_rows_removed": 7380,
-    "unique_malware": 1716,
-    "unique_benign": 5537,
-    "train_size": 5077,
-    "train_malware": 1201,
-    "val_size": 1088,
-    "val_malware": 258,
-    "test_size": 1088,
-    "test_malware": 257,
-    "seed": 42
+  "attacks": {
+    "no attack": {
+      "plain_forest": 0.9455252918287937,
+      "detector": 0.9571984435797666,
+      "detector_or_person": 0.9883268482490273
+    },
+    "hidden inside a normal app": {
+      "plain_forest": 0.26459143968871596,
+      "detector": 0.8210116731517509,
+      "detector_or_person": 0.914396887159533
+    },
+    "the 10 most harmless features added": {
+      "plain_forest": 0.21011673151750973,
+      "detector": 0.8910505836575876,
+      "detector_or_person": 0.953307392996109
+    },
+    "10 features chosen against the model, app by app": {
+      "plain_forest": 0.0,
+      "detector": 0.7237354085603113,
+      "detector_or_person": 0.8793774319066148
+    },
+    "10 features chosen against the model and its second look": {
+      "plain_forest": null,
+      "detector": 0.754863813229572,
+      "detector_or_person": 0.8638132295719845
+    }
+  },
+  "review": {
+    "flagged_share": 0.12775735294117646,
+    "mistakes": 45,
+    "mistakes_flagged": 29,
+    "missed_malware": 11,
+    "missed_malware_flagged": 8,
+    "accuracy_when_not_flagged": 0.9831401475237092
+  },
+  "familiarity": {
+    "familiar": {
+      "share": 0.7306985294117647,
+      "n": 795,
+      "accuracy": 0.9849056603773585,
+      "precision": 0.9754901960784313,
+      "recall": 0.9660194174757282,
+      "f1": 0.9707317073170731,
+      "false_positive_rate": 0.008488964346349746,
+      "confusion": {
+        "tp": 199,
+        "fp": 5,
+        "tn": 584,
+        "fn": 7
+      }
+    },
+    "unfamiliar": {
+      "share": 0.2693014705882353,
+      "n": 293,
+      "accuracy": 0.8873720136518771,
+      "precision": 0.618421052631579,
+      "recall": 0.9215686274509803,
+      "f1": 0.7401574803149606,
+      "false_positive_rate": 0.11983471074380166,
+      "confusion": {
+        "tp": 47,
+        "fp": 29,
+        "tn": 213,
+        "fn": 4
+      }
+    }
   },
   "leakage_check": {
     "naive_split_random_forest": {
@@ -116,7 +206,7 @@
       "accuracy": 0.9875831485587583,
       "precision": 0.9878787878787879,
       "recall": 0.978391356542617,
-      "f1": 0.983112183353438,
+      "f1": 0.9831121833534379,
       "false_positive_rate": 0.007032348804500703,
       "confusion": {
         "tp": 815,
