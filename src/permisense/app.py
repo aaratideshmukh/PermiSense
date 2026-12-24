@@ -207,7 +207,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     def analyses():
         return jsonify(engine.store.list_analyses(_number("limit", 20, 1, 200)))
 
-    @app.get("/api/analyses/<int:analysis_id>")
+    @app.get("/api/analyses/<int(max=2147483647):analysis_id>")
     def analysis(analysis_id: int):
         return jsonify(engine.store.get_analysis(analysis_id) or abort(404, "not found"))
 

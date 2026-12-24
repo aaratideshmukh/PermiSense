@@ -78,7 +78,9 @@ def test_options_are_read_strictly(client):
     assert newer.status_code == 400 and "newer permission" in newer.get_json()["error"]
     for bad in ("limit=x", "seed=x", "label=evil"):
         assert client.get(f"/api/samples?{bad}").status_code == 400
-    assert client.get("/api/nothing-here").get_json()["error"]
+    for missing in ("nothing-here", "analyses/999999", "analyses/99999999999999999999"):
+        r = client.get(f"/api/{missing}")
+        assert r.status_code == 404 and r.get_json()["error"]
 
 
 def test_other_websites_cannot_use_the_server(client):
