@@ -10,6 +10,10 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]   # the oldest supported version, and the one in the Docker image
     services:
       postgres:
         image: pgvector/pgvector:pg17
@@ -23,30 +27,26 @@ jobs:
     env:
       PERMISENSE_TEST_POSTGRES_URL: postgresql://permisense:ci-only@localhost:5432/permisense
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
-      - run: pip install -e ".[dev,postgres]"
+          python-version: ${{ matrix.python-version }}
+      - run: pip install -e ".[dev,postgres,apk]"
       - run: pytest -q -rs
 
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - run: docker build -t permisense .
-      - name: Smoke-test the image (no Claude key, random-forest verdicts)
+      - uses: actions/checkout@v6
+      - name: Start the app and its database, as in the README
+        run: docker compose up --build --wait --wait-timeout 180
+      - name: Use it (without a Claude key, so the model works alone)
+        run: python3 tests/smoke.py http://127.0.0.1:8000 postgresql
+      - name: Restart the database and use it again
         run: |
-          # Docker container names must be at least 2 characters long.
-          docker run -d --name permisense-smoke -p 127.0.0.1:8000:8000 -e PERMISENSE_LLM=off permisense
-          trap 'docker logs permisense-smoke' EXIT   # show the app's log, pass or fail
-          up=""
-          for i in $(seq 1 60); do
-            if curl -sf http://127.0.0.1:8000/api/health; then up=yes; break; fi
-            sleep 2
-          done
-          echo
-          if [ -z "$up" ]; then echo "::error::The app never answered /api/health within 2 minutes"; exit 1; fi
-          out=$(curl -sf -X POST http://127.0.0.1:8000/api/analyze -H 'Content-Type: application/json' \
-            -d '{"features": ["SEND_SMS", "READ_PHONE_STATE", "android.intent.action.BOOT_COMPLETED"]}')
-          echo "$out" | python3 -c 'import json, sys; r = json.load(sys.stdin); assert r["decided_by"] == "random_forest", r; print("verdict:", r["verdict"], r["malware_probability"])'
+          docker compose restart db
+          docker compose up --wait --wait-timeout 120
+          python3 tests/smoke.py http://127.0.0.1:8000 postgresql
+      - name: Show the logs
+        if: always()
+        run: docker compose logs --no-color

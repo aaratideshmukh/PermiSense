@@ -20,11 +20,16 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql://permisense:permisense-local-only@db:5432/permisense
-      # Pass your key through from the host, or leave it unset to run without Claude.
+      # Pass your key through from this computer, or leave it unset to run without Claude.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      PERMISENSE_MODEL: ${PERMISENSE_MODEL:-claude-opus-5-5}
+      PERMISENSE_LLM: ${PERMISENSE_LLM:-on}
+      PERMISENSE_MODEL: ${PERMISENSE_MODEL:-claude-opus-5-6}
+      PERMISENSE_DECIDER: ${PERMISENSE_DECIDER:-forest}
     ports:
       - "127.0.0.1:8000:8000"   # reachable from this computer only
+    # It reads files from strangers, so it gets no special rights inside its container.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
 volumes:
   pgdata:
